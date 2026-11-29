@@ -11,8 +11,18 @@ from app.core.rate_limiter import check_rate_limit
 from app.core.prompt_risk import assess_payload, RiskLevel
 from app.core.usage import log_usage
 from app.core.database import get_db, SessionLocal
+from app.core.metrics import (
+    TOKENS, INFERENCE_DURATION, TIME_TO_FIRST_TOKEN, RATE_LIMITED, PROMPT_RISK,
+)
 
 router = APIRouter()
+
+def _record_tokens(model: str, tokens_in, tokens_out):
+    # backends don't always report usage, so skip whatever is missing
+    if tokens_in is not None:
+        TOKENS.labels(model, "in").inc(tokens_in)
+    if tokens_out is not None:
+        TOKENS.labels(model, "out").inc(tokens_out)
 
 def _sse_error(message: str) -> str:
     # headers already left as 200, so the only way to go oops now is inside the stream
@@ -24,12 +34,18 @@ async def _stream_and_log(payload: dict, api_key_id, risk):
     on the final chunk for token counts so metering still works.
     """
     start = time.perf_counter()
+    model = payload.get("model") or "unknown"
     tokens_in = None
     tokens_out = None
     status = 200
+    got_first_chunk = False
 
     try:
         async for line in inference_client.chat_completion_stream(payload):
+            if not got_first_chunk:
+                got_first_chunk = True
+                TIME_TO_FIRST_TOKEN.labels(model).observe(time.perf_counter() - start)
+
             # sse events are separated by a blank line, aiter_lines ate ours
             yield f"{line}\n\n"
 
@@ -51,6 +67,13 @@ async def _stream_and_log(payload: dict, api_key_id, risk):
         status = 502
         yield 'data: {"error": "inference backend failed mid stream"}\n\n'
     finally:
+        elapsed = time.perf_counter() - start
+
+        # only successful streams, so a typo'd model name can't add new label values
+        if status == 200:
+            INFERENCE_DURATION.labels(model, "true").observe(elapsed)
+            _record_tokens(model, tokens_in, tokens_out)
+
         # fresh session on purpose, the request scoped one may be closed
         # by the time a long stream finishes
         db = SessionLocal()
@@ -60,7 +83,7 @@ async def _stream_and_log(payload: dict, api_key_id, risk):
                 model_used=payload.get("model"),
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
-                latency_ms=round((time.perf_counter() - start) * 1000),
+                latency_ms=round(elapsed * 1000),
                 flagged=(risk.level == RiskLevel.MEDIUM),
                 flagged_reason=risk.reason if risk.level == RiskLevel.MEDIUM else None,
             )
@@ -77,9 +100,11 @@ async def chat_completions(
     api_key = client.api_keys[0]
 
     if not check_rate_limit(str(client.id)):
+        RATE_LIMITED.inc()
         raise HTTPException(status_code=429, detail="Rate limit exceeded, slow down a little")
 
     risk = assess_payload(payload)
+    PROMPT_RISK.labels(risk.level.value).inc()
     if risk.level == RiskLevel.HIGH:
         log_usage(
             db, api_key.id, status_code=400,
@@ -108,10 +133,15 @@ async def chat_completions(
         log_usage(db, api_key.id, status_code=502)
         raise HTTPException(status_code=502, detail=f"Could not reach inference backend: {exc}")
 
-    latency_ms = round((time.perf_counter() - start) * 1000, 1)
+    elapsed = time.perf_counter() - start
+    latency_ms = round(elapsed * 1000, 1)
     result.setdefault("forge_meta", {})["latency_ms"] = latency_ms
 
     usage = result.get("usage", {})
+    model = payload.get("model") or "unknown"
+    INFERENCE_DURATION.labels(model, "false").observe(elapsed)
+    _record_tokens(model, usage.get("prompt_tokens"), usage.get("completion_tokens"))
+
     log_usage(
         db, api_key.id, status_code=200,
         model_used=payload.get("model"),
