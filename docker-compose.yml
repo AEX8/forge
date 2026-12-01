@@ -39,6 +39,22 @@ services:
     ports:
       - "6379:6379"
 
+  # exporters turn redis and postgres stats into prometheus metrics.
+  # no host ports, only prometheus needs to reach them on the compose network
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.67.0
+    environment:
+      - REDIS_ADDR=redis://redis:6379
+    depends_on:
+      - redis
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      - DATA_SOURCE_NAME=postgresql://forge:forge@postgres:5432/forge?sslmode=disable
+    depends_on:
+      - postgres
+
   prometheus:
     image: prom/prometheus:v3.5.0
     ports:

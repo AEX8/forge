@@ -7,6 +7,14 @@ scrape_configs:
     static_configs:
       - targets: ["gateway:8000"]
 
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
   # Prometheus scraping itself, useful to check it is healthy
   - job_name: prometheus
     static_configs:
