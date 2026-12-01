@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  # loads every dashboard JSON file in this folder on startup
+  - name: forge
+    folder: Forge
+    type: file
+    disableDeletion: true
+    # the JSON file is the source of truth, edits in the UI are not saved back
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/provisioning/dashboards
