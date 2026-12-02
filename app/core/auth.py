@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, Header
+from fastapi import Depends, HTTPException, Header, Request
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -7,6 +7,7 @@ from app.core.security import hash_api_key
 
 
 async def get_current_client(
+    request: Request,
     authorization: str = Header(None),
     db: Session = Depends(get_db),
 ):
@@ -27,4 +28,6 @@ async def get_current_client(
         # revoked, or just doesn't exist, no free hints for anyone probing
         raise HTTPException(status_code=401, detail="Invalid API key")
 
+    # picked up by the access log in RequestContextMiddleware
+    request.state.client_id = str(api_key.client_id)
     return api_key.client

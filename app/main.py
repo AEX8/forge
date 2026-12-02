@@ -1,8 +1,13 @@
 from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app.core.config import settings
+from app.core.logs import configure_logging
 from app.core.metrics_middleware import MetricsMiddleware
+from app.core.request_middleware import RequestContextMiddleware
 from app.routers import chat
+
+configure_logging(settings.log_level)
 
 app = FastAPI(
     title="Forge",
@@ -11,6 +16,8 @@ app = FastAPI(
 )
 
 app.add_middleware(MetricsMiddleware)
+# added last so it runs first, the request ID then exists for everything inside it
+app.add_middleware(RequestContextMiddleware)
 app.include_router(chat.router)
 
 
